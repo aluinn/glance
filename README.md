@@ -28,4 +28,4 @@ Press Q or Esc in the video window to quit.
 
 ## Status
 
-Work in progress, built in stages. Currently: stage 1 (webcam view with iris and hand landmarks).
+Work in progress, built in stages. Currently: stage 2 (webcam view with landmarks; prints "click" once per pinch).
