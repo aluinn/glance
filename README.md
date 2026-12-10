@@ -25,14 +25,28 @@ curl -L -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-
 ```
 
 You'll calibrate first: look at 9 dots, one after another, keeping your head
-still. Glance then shows 7 new dots to measure how accurate it is, and
-afterwards a dot follows your gaze. Keys: Q or Esc quits, C recalibrates.
+still. Glance then shows 7 new dots to measure how accurate it is. Next, a
+practice screen compares the raw and smoothed gaze dot. Press Space there
+to let your gaze move the real pointer.
 
-The first run asks for camera access for Terminal. Click Allow.
+## Permissions (macOS)
+
+- **Camera**: asked on first run. Click Allow for Terminal.
+- **Accessibility**: needed for the off-switch hotkey and to move the
+  pointer. System Settings > Privacy & Security > Accessibility > switch on
+  your Terminal app, then quit and reopen Terminal.
+
+## Safety
+
+- **Ctrl+Option+G** turns gaze control on/off from any app.
+- **Corner failsafe**: push the pointer into any screen corner with your
+  trackpad and Glance stops.
+- Glance won't move the pointer at all unless the hotkey has permission to work.
+- **Q** or **Esc** in a Glance window quits; **C** recalibrates.
 
 ## Status
 
-Work in progress, built in stages. Currently: stage 3 (calibration, accuracy check, on-screen gaze dot; the real mouse isn't moved yet).
+Work in progress, built in stages. Currently: stage 4 (smoothed gaze moves the real pointer; pinch doesn't click yet).
 
 ## Files
 
@@ -41,3 +55,5 @@ Work in progress, built in stages. Currently: stage 3 (calibration, accuracy che
 - `pinch.py`: pinch detection
 - `gaze.py`: eye measurements and the gaze formula
 - `calibration.py`: calibration and accuracy-check screens
+- `smoothing.py`: steadies the gaze point
+- `control.py`: moves the pointer; on/off hotkey; corner failsafe

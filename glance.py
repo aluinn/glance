@@ -3,63 +3,148 @@ Glance — control your Mac with your eyes and a pinch.
 
 STAGE 1: Show the webcam with irises and hand landmarks drawn on it.
 STAGE 2: Detect a thumb-to-index pinch and print "click" once per pinch.
-STAGE 3: 9-dot calibration, an accuracy check, then a dot on screen that
-         follows your gaze. (The real mouse is still not touched.)
+STAGE 3: 9-dot calibration, an accuracy check, and an on-screen gaze dot.
+STAGE 4: Smooth the jitter, then let your gaze move the real pointer.
+         (Pinching still only prints "click"; it doesn't click yet.)
 
 How to run (from the glance folder, in Terminal):
     .venv/bin/python glance.py
-Keys: Q or Esc quits, C recalibrates.
+
+Safety:
+  - Ctrl+Option+G turns gaze control on/off from any app.
+  - Push the pointer into any screen corner (with your trackpad) to stop Glance.
+  - Q or Esc in a Glance window quits.
 
 Privacy: video frames live only in memory, one at a time. Nothing is saved.
 """
 
-import cv2
+import time
+from collections import deque
 
-from calibration import (Quit, Screen, calibrate, measure_accuracy, paste,
-                         show_results, summarise, write)
+import cv2
+import numpy as np
+import pyautogui
+
+from calibration import (Quit, Screen, calibrate, check_keys, measure_accuracy,
+                         paste, show_results, summarise, write)
+from control import HOTKEY_NAME, OnOffSwitch, Pointer
 from gaze import eye_features
 from pinch import PinchDetector
-from tracking import CYAN, GREY, RED, Tracker, annotated
+from smoothing import GazeSmoother
+from tracking import CYAN, GREEN, GREY, RED, WHITE, Tracker, annotated
+
+STATUS_WINDOW = "Glance status"
+STATUS_WIDTH = 360
 
 
-def follow_gaze(screen, tracker, model):
-    """Draw a dot where you're looking, until you press C (returns) or Q."""
-    pinch = PinchDetector()
-    clicks = 0
+def gaze_fraction(snap, model):
+    """Where you're looking, as screen fractions (0-1), or None if your face
+    isn't visible or you're blinking."""
+    if snap.face is None:
+        return None
+    height, width = snap.frame.shape[:2]
+    features = eye_features(snap.face, width, height)
+    return None if features is None else model.predict(features)
+
+
+def wobble(points):
+    """How much a set of recent points wanders (average distance from their
+    middle), in points. Used to show how well smoothing works."""
+    if len(points) < 5:
+        return 0.0
+    data = np.array(points)
+    return float(np.mean(np.linalg.norm(data - data.mean(axis=0), axis=1)))
+
+
+def practice(screen, tracker, model, smoother, switch):
+    """Full-screen practice: grey dot = raw guess, cyan dot = smoothed.
+    Returns "control" (Space) or "recalibrate" (C)."""
+    smoother.reset()
+    raw_recent, smooth_recent = deque(maxlen=30), deque(maxlen=30)
     while True:
         snap = tracker.read()
         if snap is None:
             continue
-        if pinch.update(snap.hand_result):
-            clicks += 1
-            print("click", clicks)
-
         img = screen.blank()
-        # A faint 3x3 grid, to help judge where the dot is.
-        for i in (1, 2):
-            cv2.line(img, (screen.width * i // 3, 0), (screen.width * i // 3, screen.height), (45, 45, 45), 1)
-            cv2.line(img, (0, screen.height * i // 3), (screen.width, screen.height * i // 3), (45, 45, 45), 1)
-
-        if snap.face is None:
-            write(img, "I can't see your face", screen.height // 2, 1.0, RED)
+        guess = gaze_fraction(snap, model)
+        if guess is None:
+            write(img, "I can't see your eyes", screen.height // 2, 1.0, RED)
         else:
-            height, width = snap.frame.shape[:2]
-            features = eye_features(snap.face, width, height)
-            if features is not None:                 # None means a blink
-                x, y = screen.to_pixels(model.predict(features))
-                # Keep the dot on screen even if the guess goes off the edge.
-                x = min(max(x, 0), screen.width - 1)
-                y = min(max(y, 0), screen.height - 1)
-                cv2.circle(img, (x, y), 18, RED if pinch.pinching else CYAN, -1)
+            raw = screen.to_pixels(guess)
+            smooth = smoother.update(*raw, time.monotonic())
+            raw_recent.append(raw)
+            smooth_recent.append(smooth)
+            cv2.circle(img, raw, 6, GREY, -1)
+            cv2.circle(img, (int(smooth[0]), int(smooth[1])), 18, CYAN, -1)
 
-        # Small camera view in the bottom-right corner.
-        paste(img, annotated(snap, pinch.pinching), screen.width - 140,
-              screen.height - 200, 240)
-        cv2.putText(img, f"Q/Esc: quit   C: recalibrate   clicks: {clicks}",
-                    (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.7, GREY, 2)
+        write(img, "Practice: grey = raw guess, cyan = smoothed", 50, 1.0)
+        write(img, f"Rest your eyes on one spot. Wobble over the last second: "
+                   f"raw {wobble(raw_recent):.0f} pt, smoothed {wobble(smooth_recent):.0f} pt", 90, 0.75)
+        if switch.works:
+            write(img, f"SPACE: control the real pointer   C: recalibrate   Q/Esc: quit",
+                  screen.height - 40, 0.8, GREEN)
+        else:
+            write(img, "Pointer control is disabled: the off-switch hotkey has no permission (see Terminal).",
+                  screen.height - 80, 0.75, RED)
+            write(img, "C: recalibrate   Q/Esc: quit", screen.height - 40, 0.8, GREEN)
 
-        if screen.show(img) == ord("c"):
-            return
+        key = screen.show(img)
+        if key == ord(" ") and switch.works:
+            return "control"
+        if key == ord("c"):
+            return "recalibrate"
+
+
+def control(screen, tracker, model, smoother, switch):
+    """Move the real pointer with your gaze. A small status window shows the
+    camera. Returns "recalibrate" when you press C in that window."""
+    pointer = Pointer()
+    pinch = PinchDetector()
+    clicks = 0
+    smoother.reset()
+    switch.enabled = True
+    print(f"Gaze control ON. Press {HOTKEY_NAME} in any app to turn it off/on.")
+
+    cv2.namedWindow(STATUS_WINDOW, cv2.WINDOW_AUTOSIZE)
+    cv2.moveWindow(STATUS_WINDOW, screen.width - STATUS_WIDTH - 20, 40)
+
+    try:
+        while True:
+            snap = tracker.read()
+            if snap is None:
+                continue
+            if pinch.update(snap.hand_result):
+                clicks += 1
+                print("click", clicks, "(not connected to the mouse yet)")
+
+            guess = gaze_fraction(snap, model)
+            if guess is not None:
+                x, y = smoother.update(*screen.to_screen(guess), time.monotonic())
+                if switch.enabled:
+                    pointer.move_to(x, y)
+            # If your face is lost or you blink, the pointer simply stays put.
+
+            # Status window: camera picture plus a coloured banner.
+            camera = annotated(snap, pinch.pinching)
+            camera = cv2.resize(camera, (STATUS_WIDTH, int(camera.shape[0] * STATUS_WIDTH / camera.shape[1])))
+            banner = np.full((70, STATUS_WIDTH, 3), 30, np.uint8)
+            on = switch.enabled
+            cv2.putText(banner, "CONTROL ON" if on else "CONTROL OFF", (10, 28),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREEN if on else RED, 2)
+            cv2.putText(banner, f"{HOTKEY_NAME}: on/off  C: recalibrate  Q: quit",
+                        (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1)
+            cv2.imshow(STATUS_WINDOW, np.vstack([banner, camera]))
+
+            key = check_keys()        # keys only reach us if this window is in front
+            if key == ord(" "):
+                switch.enabled = not switch.enabled
+            elif key == ord("c"):
+                return "recalibrate"
+    finally:
+        switch.enabled = False
+        cv2.destroyWindow(STATUS_WINDOW)
+        for _ in range(5):
+            cv2.waitKey(1)
 
 
 def main():
@@ -68,13 +153,20 @@ def main():
     except RuntimeError as problem:
         print(problem)
         return
+    switch = OnOffSwitch()
+    if not switch.works:
+        print(f"\nWARNING: macOS isn't letting Glance see the keyboard, so the {HOTKEY_NAME}\n"
+              "off-switch can't work. For safety, Glance won't move the real pointer.\n"
+              "Fix: System Settings > Privacy & Security > Accessibility > switch on\n"
+              "your Terminal app. Then quit Terminal completely (Cmd+Q), reopen it,\n"
+              "and run Glance again.\n")
     screen = Screen()
-    print(f"Glance stage 3 running. Screen is {screen.width} x {screen.height} points.")
+    print(f"Glance stage 4 running. Screen is {screen.width} x {screen.height} points.")
     try:
         while True:
             model = calibrate(screen, tracker)
             if model is None:
-                continue                              # try calibration again
+                continue
             results = measure_accuracy(screen, tracker, model)
             lines = summarise(results, screen)
             print("\n".join(["", "Accuracy check:"] + ["  " + line for line in lines]))
@@ -82,13 +174,26 @@ def main():
                 print(f"    dot at {r['target'].astype(int)}: off by {r['error']:.0f} pt, jitter {r['spread']:.0f} pt")
             if show_results(screen, results, lines) == "recalibrate":
                 continue
-            follow_gaze(screen, tracker, model)       # returns when you press C
+
+            # A real jump must be clearly bigger than the measured jitter.
+            jitter = np.mean([r["spread"] for r in results]) if results else 60
+            smoother = GazeSmoother(jump_distance=max(100, 2.5 * jitter))
+            print(f"Smoothing: a gaze jump counts as real beyond {smoother.jump_distance:.0f} pt.")
+
+            if practice(screen, tracker, model, smoother, switch) == "recalibrate":
+                continue
+            screen.close()                     # get out of the way of your apps
+            control(screen, tracker, model, smoother, switch)
+            screen.open()                      # back to full screen to recalibrate
     except Quit:
         pass
+    except pyautogui.FailSafeException:
+        print("\nFailsafe: the pointer was pushed into a screen corner. Glance stopped.")
     finally:
-        # Always release the camera, even if something goes wrong.
+        switch.enabled = False
+        switch.stop()
         tracker.close()
-        screen.close()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

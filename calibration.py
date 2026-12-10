@@ -43,6 +43,13 @@ class Screen:
 
     def __init__(self):
         self.width, self.height = pyautogui.size()
+        # Where on the real screen our picture appears (left, top, width,
+        # height). Normally the whole screen, but we check, in case macOS
+        # shrinks it (e.g. to keep clear of a camera notch).
+        self.area = (0, 0, self.width, self.height)
+        self.open()
+
+    def open(self):
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
@@ -52,16 +59,43 @@ class Screen:
     def show(self, image):
         """Display the image and return the key pressed (if any)."""
         cv2.imshow(WINDOW, image)
-        key = cv2.waitKey(1) & 0xFF
-        if key in (ord("q"), 27):        # 27 is the Esc key
-            raise Quit
+        key = check_keys()
+        self._measure_area()
         return key
 
+    def _measure_area(self):
+        left, top, width, height = cv2.getWindowImageRect(WINDOW)
+        if width <= 0 or height <= 0:
+            return                      # not known yet
+        # The picture keeps its shape, so it may not fill the window exactly:
+        # work out its size and centre it.
+        scale = min(width / self.width, height / self.height)
+        shown_w, shown_h = self.width * scale, self.height * scale
+        self.area = (left + (width - shown_w) / 2, top + (height - shown_h) / 2,
+                     shown_w, shown_h)
+
     def to_pixels(self, point):
+        """Screen fraction (0-1) -> position in our picture."""
         return int(point[0] * self.width), int(point[1] * self.height)
 
+    def to_screen(self, point):
+        """Screen fraction (0-1) -> real screen position, for the pointer."""
+        left, top, width, height = self.area
+        return left + point[0] * width, top + point[1] * height
+
     def close(self):
-        cv2.destroyAllWindows()
+        cv2.destroyWindow(WINDOW)
+        for _ in range(5):              # give macOS a moment to remove it
+            cv2.waitKey(1)
+
+
+def check_keys():
+    """Let windows refresh and return the key pressed, if any. Q or Esc
+    (27) quits from anywhere."""
+    key = cv2.waitKey(1) & 0xFF
+    if key in (ord("q"), 27):
+        raise Quit
+    return key
 
 
 def write(image, text, y, scale=0.9, colour=WHITE):
