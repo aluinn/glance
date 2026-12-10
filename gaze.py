@@ -101,3 +101,23 @@ class GazeModel:
         """Returns (x, y) as fractions of the screen size."""
         x, y = self._design(_terms([feature]))[0] @ self.weights
         return float(x), float(y)
+
+
+NOSE_TIP = 1
+
+
+def head_position(face, frame_width, frame_height):
+    """Where your nose tip sits relative to your eyes, as [across, down].
+    Turning your head right moves the nose right of the eyes' midpoint;
+    nodding down moves it lower. Divided by the eye spacing, so it doesn't
+    change with distance. Only *changes* in these numbers are used."""
+
+    def point(i):
+        return np.array([face[i].x * frame_width, face[i].y * frame_height])
+
+    left, right = point(FACE_LEFT), point(FACE_RIGHT)
+    spacing = np.linalg.norm(right - left)
+    across = (right - left) / spacing
+    down = np.array([-across[1], across[0]])
+    offset = point(NOSE_TIP) - (left + right) / 2
+    return float(offset @ across / spacing), float(offset @ down / spacing)

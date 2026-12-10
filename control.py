@@ -4,6 +4,7 @@ Controlling the real mouse pointer, safely.
 Two safety nets:
 1. The hotkey Ctrl+Option+G switches gaze control on/off from ANY app,
    because it listens to the whole keyboard, not just Glance's window.
+   (Ctrl+Option+H likewise switches head fine-tuning on/off.)
 2. PyAutoGUI's corner failsafe stays on: shove the pointer (with your
    trackpad or mouse) into any corner of the screen and Glance stops.
 
@@ -20,20 +21,24 @@ pyautogui.FAILSAFE = True   # corner failsafe ON (this is also the default)
 pyautogui.PAUSE = 0         # PyAutoGUI normally waits 0.1 s after every
                             # action; we move the pointer ~30 times a second
 
-G_KEY_CODE = 5              # the Mac's internal number for the G key
+G_KEY_CODE = 5              # the Mac's internal numbers for the G and H keys
+H_KEY_CODE = 4
 CTRL_KEYS = {keyboard.Key.ctrl, keyboard.Key.ctrl_l, keyboard.Key.ctrl_r}
 OPTION_KEYS = {keyboard.Key.alt, keyboard.Key.alt_l, keyboard.Key.alt_r,
                keyboard.Key.alt_gr}
 
 HOTKEY_NAME = "Ctrl+Option+G"
+HEAD_HOTKEY_NAME = "Ctrl+Option+H"
 STILL_POINTS = 6            # ignore pointer moves smaller than this
 
 
 class OnOffSwitch:
-    """Listens for Ctrl+Option+G anywhere and flips `enabled`."""
+    """Listens anywhere for Ctrl+Option+G (flips `enabled`) and
+    Ctrl+Option+H (flips `head_fine_tune`)."""
 
     def __init__(self):
         self.enabled = False
+        self.head_fine_tune = False
         self.last_key_time = 0.0      # when you last pressed any key
         self.ctrl_down = False
         self.option_down = False
@@ -51,9 +56,12 @@ class OnOffSwitch:
             self.ctrl_down = True
         elif key in OPTION_KEYS:
             self.option_down = True
-        elif self.ctrl_down and self.option_down and _is_g(key):
+        elif self.ctrl_down and self.option_down and _is_key(key, G_KEY_CODE, "g©"):
             self.enabled = not self.enabled
             print(f"Gaze control {'ON' if self.enabled else 'OFF'} ({HOTKEY_NAME})")
+        elif self.ctrl_down and self.option_down and _is_key(key, H_KEY_CODE, "h˙"):
+            self.head_fine_tune = not self.head_fine_tune
+            print(f"Head fine-tuning {'ON' if self.head_fine_tune else 'OFF'} ({HEAD_HOTKEY_NAME})")
 
     def _released(self, key):
         if key in CTRL_KEYS:
@@ -70,11 +78,11 @@ class OnOffSwitch:
         self.listener.stop()
 
 
-def _is_g(key):
-    # Holding Option changes the letter G types (to ©), so check the
-    # physical key number as well as the letter.
-    char = getattr(key, "char", None) or ""
-    return getattr(key, "vk", None) == G_KEY_CODE or char.lower() in ("g", "©")
+def _is_key(key, code, letters):
+    # Holding Option changes the letter a key types (G becomes ©), so check
+    # the physical key number as well as the letters.
+    char = (getattr(key, "char", None) or "").lower()
+    return getattr(key, "vk", None) == code or (char != "" and char in letters)
 
 
 class Pointer:

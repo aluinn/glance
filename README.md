@@ -39,6 +39,7 @@ to let your gaze move the real pointer.
 ## Safety
 
 - **Ctrl+Option+G** turns gaze control on/off from any app.
+- **Ctrl+Option+H** turns head fine-tuning on/off from any app.
 - **Corner failsafe**: push the pointer into any screen corner with your
   trackpad and Glance stops.
 - Glance won't move the pointer at all unless the hotkey has permission to work.
@@ -52,9 +53,20 @@ freezes as your fingers start to close, so the click lands where you were
 aiming, and unfreezes when you open your hand. Double-click, right-click
 and dragging aren't supported yet.
 
+## Head fine-tuning
+
+Webcam gaze tracking is only roughly accurate. Glance measures how rough
+after calibration, and if the average error is over 60 points it switches
+on head fine-tuning: "eyes jump, head fine-tunes".
+
+1. Look somewhere and the pointer follows your gaze.
+2. Rest your eyes for 0.3 s and the pointer locks (eye jitter is ignored).
+3. Turn or nod your head slightly to nudge it onto small targets.
+4. Look clearly somewhere else and it unlocks and follows again.
+
 ## Status
 
-Work in progress, built in stages. Currently: stage 5 (all stages built: gaze moves the pointer, pinch clicks).
+Work in progress, built in stages. Currently: all 5 stages built (gaze moves the pointer, pinch clicks), plus head fine-tuning.
 
 ## Files
 
@@ -64,4 +76,5 @@ Work in progress, built in stages. Currently: stage 5 (all stages built: gaze mo
 - `gaze.py`: eye measurements and the gaze formula
 - `calibration.py`: calibration and accuracy-check screens
 - `smoothing.py`: steadies the gaze point
+- `aim.py`: combines gaze and head fine-tuning into a pointer position
 - `control.py`: moves the pointer; on/off hotkey; corner failsafe

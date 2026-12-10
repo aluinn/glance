@@ -7,12 +7,16 @@ STAGE 3: 9-dot calibration, an accuracy check, and an on-screen gaze dot.
 STAGE 4: Smooth the jitter, then let your gaze move the real pointer.
 STAGE 5: Pinch to click. The pointer freezes as your fingers close, so the
          click lands where you were aiming.
+EXTRA:   Head fine-tuning. Once your eyes rest, the pointer locks; small
+         head turns then nudge it precisely. Switched on automatically if
+         the accuracy check says gaze alone is rough.
 
 How to run (from the glance folder, in Terminal):
     .venv/bin/python glance.py
 
 Safety:
   - Ctrl+Option+G turns gaze control on/off from any app.
+  - Ctrl+Option+H turns head fine-tuning on/off from any app.
   - Push the pointer into any screen corner (with your trackpad) to stop Glance.
   - Q or Esc in a Glance window quits.
 
@@ -28,26 +32,37 @@ import pyautogui
 
 from calibration import (Quit, Screen, calibrate, check_keys, measure_accuracy,
                          paste, show_results, summarise, write)
-from control import HOTKEY_NAME, OnOffSwitch, Pointer
-from gaze import eye_features
+from aim import Aim
+from control import HEAD_HOTKEY_NAME, HOTKEY_NAME, OnOffSwitch, Pointer
+from gaze import eye_features, head_position
 from pinch import PINCH_END, PinchDetector
-from smoothing import GazeSmoother
 from tracking import CYAN, GREEN, GREY, RED, WHITE, Tracker, annotated
 
 STATUS_WINDOW = "Glance status"
 STATUS_WIDTH = 360
 FREEZE_LIMIT = 0.6     # seconds fingers may hover half-closed before unfreezing
 TYPING_PAUSE = 1.0     # ignore pinches this many seconds after any keypress
+ROUGH_ERROR = 60       # accuracy-check error (points) above which head
+                       # fine-tuning switches on automatically
 
 
-def gaze_fraction(snap, model):
-    """Where you're looking, as screen fractions (0-1), or None if your face
-    isn't visible or you're blinking."""
+def read_face(snap, model):
+    """Returns (gaze, head): where you're looking as screen fractions (0-1),
+    and your head position. Both are None if your face isn't visible or
+    you're blinking."""
     if snap.face is None:
-        return None
+        return None, None
     height, width = snap.frame.shape[:2]
     features = eye_features(snap.face, width, height)
-    return None if features is None else model.predict(features)
+    if features is None:
+        return None, None
+    return model.predict(features), head_position(snap.face, width, height)
+
+
+def head_status(aim, switch):
+    if not switch.head_fine_tune:
+        return "head: off"
+    return "head: LOCKED" if aim.locked else "head: following eyes"
 
 
 def wobble(points):
@@ -59,30 +74,39 @@ def wobble(points):
     return float(np.mean(np.linalg.norm(data - data.mean(axis=0), axis=1)))
 
 
-def practice(screen, tracker, model, smoother, switch):
-    """Full-screen practice: grey dot = raw guess, cyan dot = smoothed.
-    Returns "control" (Space) or "recalibrate" (C)."""
-    smoother.reset()
+def practice(screen, tracker, model, aim, switch):
+    """Full-screen practice: grey dot = raw guess, cyan dot = where the
+    pointer would go (a ring round it means it's locked for head
+    fine-tuning). Returns "control" (Space) or "recalibrate" (C)."""
+    aim.reset()
     raw_recent, smooth_recent = deque(maxlen=30), deque(maxlen=30)
     while True:
         snap = tracker.read()
         if snap is None:
             continue
         img = screen.blank()
-        guess = gaze_fraction(snap, model)
+        guess, head = read_face(snap, model)
         if guess is None:
             write(img, "I can't see your eyes", screen.height // 2, 1.0, RED)
         else:
             raw = screen.to_pixels(guess)
-            smooth = smoother.update(*raw, time.monotonic())
+            aimed = aim.update(raw, head, time.monotonic(), switch.head_fine_tune)
             raw_recent.append(raw)
-            smooth_recent.append(smooth)
+            smooth_recent.append(aimed)
+            centre = (int(aimed[0]), int(aimed[1]))
             cv2.circle(img, raw, 6, GREY, -1)
-            cv2.circle(img, (int(smooth[0]), int(smooth[1])), 18, CYAN, -1)
+            cv2.circle(img, centre, 18, CYAN, -1)
+            if aim.locked:
+                cv2.circle(img, centre, 28, WHITE, 2)
 
-        write(img, "Practice: grey = raw guess, cyan = smoothed", 50, 1.0)
+        write(img, "Practice: grey = raw guess, cyan = where the pointer would go", 50, 1.0)
         write(img, f"Rest your eyes on one spot. Wobble over the last second: "
-                   f"raw {wobble(raw_recent):.0f} pt, smoothed {wobble(smooth_recent):.0f} pt", 90, 0.75)
+                   f"raw {wobble(raw_recent):.0f} pt, pointer {wobble(smooth_recent):.0f} pt", 90, 0.75)
+        if switch.head_fine_tune:
+            write(img, "Head fine-tuning ON: rest your eyes until a white ring appears, "
+                       "then turn or nod your head slightly to nudge.", 125, 0.65, CYAN)
+        write(img, f"{head_status(aim, switch)}   (H or {HEAD_HOTKEY_NAME} switches head fine-tuning)",
+              160, 0.65, GREY)
         if switch.works:
             write(img, f"SPACE: control the real pointer   C: recalibrate   Q/Esc: quit",
                   screen.height - 40, 0.8, GREEN)
@@ -92,13 +116,15 @@ def practice(screen, tracker, model, smoother, switch):
             write(img, "C: recalibrate   Q/Esc: quit", screen.height - 40, 0.8, GREEN)
 
         key = screen.show(img)
+        if key == ord("h"):
+            switch.head_fine_tune = not switch.head_fine_tune
         if key == ord(" ") and switch.works:
             return "control"
         if key == ord("c"):
             return "recalibrate"
 
 
-def control(screen, tracker, model, smoother, switch):
+def control(screen, tracker, model, aim, switch):
     """Move the real pointer with your gaze. A small status window shows the
     camera. Returns "recalibrate" when you press C in that window."""
     pointer = Pointer()
@@ -106,7 +132,7 @@ def control(screen, tracker, model, smoother, switch):
     clicks = 0
     closing_since = None       # when your fingers started closing
     flash_until = 0.0          # show "CLICK" in the status window until then
-    smoother.reset()
+    aim.reset()
     switch.enabled = True
     print(f"Gaze control ON. Press {HOTKEY_NAME} in any app to turn it off/on.")
 
@@ -143,11 +169,11 @@ def control(screen, tracker, model, smoother, switch):
                     flash_until = now + 0.4
                     print("click", clicks)
 
-            guess = gaze_fraction(snap, model)
+            guess, head = read_face(snap, model)
             if guess is not None:
-                # Keep smoothing even while frozen, so the pointer carries on
+                # Keep aiming even while frozen, so the pointer carries on
                 # from where you're looking once you let go.
-                x, y = smoother.update(*screen.to_screen(guess), now)
+                x, y = aim.update(screen.to_screen(guess), head, now, switch.head_fine_tune)
                 if switch.enabled and not frozen:
                     pointer.move_to(x, y)
             # If your face is lost or you blink, the pointer simply stays put.
@@ -155,7 +181,7 @@ def control(screen, tracker, model, smoother, switch):
             # Status window: camera picture plus a coloured banner.
             camera = annotated(snap, pinch.pinching)
             camera = cv2.resize(camera, (STATUS_WIDTH, int(camera.shape[0] * STATUS_WIDTH / camera.shape[1])))
-            banner = np.full((70, STATUS_WIDTH, 3), 30, np.uint8)
+            banner = np.full((95, STATUS_WIDTH, 3), 30, np.uint8)
             on = switch.enabled
             cv2.putText(banner, "CONTROL ON" if on else "CONTROL OFF", (10, 28),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREEN if on else RED, 2)
@@ -163,13 +189,17 @@ def control(screen, tracker, model, smoother, switch):
                 cv2.putText(banner, "CLICK", (230, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, CYAN, 2)
             elif on and frozen:
                 cv2.putText(banner, "frozen", (230, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREY, 2)
-            cv2.putText(banner, f"{HOTKEY_NAME}: on/off  C: recalibrate  Q: quit",
-                        (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1)
+            cv2.putText(banner, head_status(aim, switch), (10, 55),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, CYAN if aim.locked and switch.head_fine_tune else GREY, 1)
+            cv2.putText(banner, f"{HOTKEY_NAME}: on/off  ...+H: head  C: recal  Q: quit",
+                        (10, 82), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1)
             cv2.imshow(STATUS_WINDOW, np.vstack([banner, camera]))
 
             key = check_keys()        # keys only reach us if this window is in front
             if key == ord(" "):
                 switch.enabled = not switch.enabled
+            elif key == ord("h"):
+                switch.head_fine_tune = not switch.head_fine_tune
             elif key == ord("c"):
                 return "recalibrate"
     finally:
@@ -207,15 +237,21 @@ def main():
             if show_results(screen, results, lines) == "recalibrate":
                 continue
 
-            # A real jump must be clearly bigger than the measured jitter.
             jitter = np.mean([r["spread"] for r in results]) if results else 60
-            smoother = GazeSmoother(jump_distance=max(100, 2.5 * jitter))
-            print(f"Smoothing: a gaze jump counts as real beyond {smoother.jump_distance:.0f} pt.")
+            error = np.mean([r["error"] for r in results]) if results else 999
+            aim = Aim(jitter)
+            print(f"Smoothing: a gaze jump counts as real beyond {aim.smoother.jump_distance:.0f} pt.")
 
-            if practice(screen, tracker, model, smoother, switch) == "recalibrate":
+            # Honest call: if gaze alone is too rough for buttons, turn on
+            # head fine-tuning. You can still switch it with H / Ctrl+Option+H.
+            switch.head_fine_tune = error > ROUGH_ERROR
+            print(f"Head fine-tuning {'ON' if switch.head_fine_tune else 'OFF'}: average error was "
+                  f"{error:.0f} pt ({'over' if switch.head_fine_tune else 'within'} {ROUGH_ERROR} pt).")
+
+            if practice(screen, tracker, model, aim, switch) == "recalibrate":
                 continue
             screen.close()                     # get out of the way of your apps
-            control(screen, tracker, model, smoother, switch)
+            control(screen, tracker, model, aim, switch)
             screen.open()                      # back to full screen to recalibrate
     except Quit:
         pass
