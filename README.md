@@ -78,3 +78,12 @@ Work in progress, built in stages. Currently: all 5 stages built (gaze moves the
 - `smoothing.py`: steadies the gaze point
 - `aim.py`: combines gaze and head fine-tuning into a pointer position
 - `control.py`: moves the pointer; on/off hotkey; corner failsafe
+
+## Tests
+
+Automatic checks with a fake camera, fake windows and a fake mouse (they
+never use the webcam or move your real pointer):
+
+```sh
+.venv/bin/python -m unittest discover -s tests -t .
+```
