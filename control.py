@@ -11,6 +11,8 @@ Both need macOS permission: System Settings > Privacy & Security >
 Accessibility, with your Terminal app switched on.
 """
 
+import time
+
 import pyautogui
 from pynput import keyboard
 
@@ -32,6 +34,7 @@ class OnOffSwitch:
 
     def __init__(self):
         self.enabled = False
+        self.last_key_time = 0.0      # when you last pressed any key
         self.ctrl_down = False
         self.option_down = False
         # The listener runs in the background, alongside the main program.
@@ -43,6 +46,7 @@ class OnOffSwitch:
         self.works = getattr(self.listener, "IS_TRUSTED", True)
 
     def _pressed(self, key):
+        self.last_key_time = time.monotonic()
         if key in CTRL_KEYS:
             self.ctrl_down = True
         elif key in OPTION_KEYS:
@@ -56,6 +60,11 @@ class OnOffSwitch:
             self.ctrl_down = False
         elif key in OPTION_KEYS:
             self.option_down = False
+
+    def typed_recently(self, seconds):
+        """True if any key was pressed in the last `seconds`. Hands on a
+        keyboard can look like a pinch, so we don't click while you type."""
+        return time.monotonic() - self.last_key_time < seconds
 
     def stop(self):
         self.listener.stop()
@@ -86,3 +95,8 @@ class Pointer:
         # corner; if so it raises FailSafeException, which stops Glance.
         pyautogui.moveTo(x, y)
         self.last = (x, y)
+
+    def click(self):
+        """Left-click wherever the pointer is right now. (Like moveTo, this
+        checks the corner failsafe first.)"""
+        pyautogui.click()

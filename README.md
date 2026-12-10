@@ -43,10 +43,18 @@ to let your gaze move the real pointer.
   trackpad and Glance stops.
 - Glance won't move the pointer at all unless the hotkey has permission to work.
 - **Q** or **Esc** in a Glance window quits; **C** recalibrates.
+- Pinches are ignored for 1 second after you type, and while control is off.
+
+## Clicking
+
+Pinch your thumb and index finger together to left-click. The pointer
+freezes as your fingers start to close, so the click lands where you were
+aiming, and unfreezes when you open your hand. Double-click, right-click
+and dragging aren't supported yet.
 
 ## Status
 
-Work in progress, built in stages. Currently: stage 4 (smoothed gaze moves the real pointer; pinch doesn't click yet).
+Work in progress, built in stages. Currently: stage 5 (all stages built: gaze moves the pointer, pinch clicks).
 
 ## Files
 

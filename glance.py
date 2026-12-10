@@ -5,7 +5,8 @@ STAGE 1: Show the webcam with irises and hand landmarks drawn on it.
 STAGE 2: Detect a thumb-to-index pinch and print "click" once per pinch.
 STAGE 3: 9-dot calibration, an accuracy check, and an on-screen gaze dot.
 STAGE 4: Smooth the jitter, then let your gaze move the real pointer.
-         (Pinching still only prints "click"; it doesn't click yet.)
+STAGE 5: Pinch to click. The pointer freezes as your fingers close, so the
+         click lands where you were aiming.
 
 How to run (from the glance folder, in Terminal):
     .venv/bin/python glance.py
@@ -29,12 +30,14 @@ from calibration import (Quit, Screen, calibrate, check_keys, measure_accuracy,
                          paste, show_results, summarise, write)
 from control import HOTKEY_NAME, OnOffSwitch, Pointer
 from gaze import eye_features
-from pinch import PinchDetector
+from pinch import PINCH_END, PinchDetector
 from smoothing import GazeSmoother
 from tracking import CYAN, GREEN, GREY, RED, WHITE, Tracker, annotated
 
 STATUS_WINDOW = "Glance status"
 STATUS_WIDTH = 360
+FREEZE_LIMIT = 0.6     # seconds fingers may hover half-closed before unfreezing
+TYPING_PAUSE = 1.0     # ignore pinches this many seconds after any keypress
 
 
 def gaze_fraction(snap, model):
@@ -101,6 +104,8 @@ def control(screen, tracker, model, smoother, switch):
     pointer = Pointer()
     pinch = PinchDetector()
     clicks = 0
+    closing_since = None       # when your fingers started closing
+    flash_until = 0.0          # show "CLICK" in the status window until then
     smoother.reset()
     switch.enabled = True
     print(f"Gaze control ON. Press {HOTKEY_NAME} in any app to turn it off/on.")
@@ -113,14 +118,37 @@ def control(screen, tracker, model, smoother, switch):
             snap = tracker.read()
             if snap is None:
                 continue
-            if pinch.update(snap.hand_result):
-                clicks += 1
-                print("click", clicks, "(not connected to the mouse yet)")
+            now = time.monotonic()
+            pinch_started = pinch.update(snap.hand_result)
+
+            # Freeze the pointer as soon as your fingers start closing (the
+            # pinch ratio drops below PINCH_END), and keep it frozen for the
+            # whole pinch. If they just hover half-closed, let go after a bit.
+            closing = pinch.ratio is not None and pinch.ratio < PINCH_END
+            if pinch.pinching or closing:
+                closing_since = closing_since or now
+            else:
+                closing_since = None
+            frozen = pinch.pinching or (closing_since is not None
+                                        and now - closing_since < FREEZE_LIMIT)
+
+            if pinch_started:
+                if not switch.enabled:
+                    print("pinch ignored: control is off")
+                elif switch.typed_recently(TYPING_PAUSE):
+                    print("pinch ignored: you were typing")
+                else:
+                    pointer.click()            # clicks where the pointer is frozen
+                    clicks += 1
+                    flash_until = now + 0.4
+                    print("click", clicks)
 
             guess = gaze_fraction(snap, model)
             if guess is not None:
-                x, y = smoother.update(*screen.to_screen(guess), time.monotonic())
-                if switch.enabled:
+                # Keep smoothing even while frozen, so the pointer carries on
+                # from where you're looking once you let go.
+                x, y = smoother.update(*screen.to_screen(guess), now)
+                if switch.enabled and not frozen:
                     pointer.move_to(x, y)
             # If your face is lost or you blink, the pointer simply stays put.
 
@@ -131,6 +159,10 @@ def control(screen, tracker, model, smoother, switch):
             on = switch.enabled
             cv2.putText(banner, "CONTROL ON" if on else "CONTROL OFF", (10, 28),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREEN if on else RED, 2)
+            if now < flash_until:
+                cv2.putText(banner, "CLICK", (230, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, CYAN, 2)
+            elif on and frozen:
+                cv2.putText(banner, "frozen", (230, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREY, 2)
             cv2.putText(banner, f"{HOTKEY_NAME}: on/off  C: recalibrate  Q: quit",
                         (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1)
             cv2.imshow(STATUS_WINDOW, np.vstack([banner, camera]))
@@ -161,7 +193,7 @@ def main():
               "your Terminal app. Then quit Terminal completely (Cmd+Q), reopen it,\n"
               "and run Glance again.\n")
     screen = Screen()
-    print(f"Glance stage 4 running. Screen is {screen.width} x {screen.height} points.")
+    print(f"Glance stage 5 running. Screen is {screen.width} x {screen.height} points.")
     try:
         while True:
             model = calibrate(screen, tracker)
