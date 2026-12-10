@@ -24,8 +24,20 @@ curl -L -o models/hand_landmarker.task https://storage.googleapis.com/mediapipe-
 .venv/bin/python glance.py
 ```
 
-Press Q or Esc in the video window to quit.
+You'll calibrate first: look at 9 dots, one after another, keeping your head
+still. Glance then shows 7 new dots to measure how accurate it is, and
+afterwards a dot follows your gaze. Keys: Q or Esc quits, C recalibrates.
+
+The first run asks for camera access for Terminal. Click Allow.
 
 ## Status
 
-Work in progress, built in stages. Currently: stage 2 (webcam view with landmarks; prints "click" once per pinch).
+Work in progress, built in stages. Currently: stage 3 (calibration, accuracy check, on-screen gaze dot; the real mouse isn't moved yet).
+
+## Files
+
+- `glance.py`: the main program
+- `tracking.py`: webcam and MediaPipe face/hand detection
+- `pinch.py`: pinch detection
+- `gaze.py`: eye measurements and the gaze formula
+- `calibration.py`: calibration and accuracy-check screens
