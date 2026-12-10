@@ -45,14 +45,22 @@ to let your gaze move the real pointer.
   trackpad and Glance stops.
 - Glance won't move the pointer at all unless the hotkey has permission to work.
 - **Q** or **Esc** in a Glance window quits; **C** recalibrates.
-- Pinches are ignored for 1 second after you type, and while control is off.
+- Gestures are ignored for 1 second after you type, and while control is off.
 
-## Clicking
+## Gestures (like Vision Pro)
 
-Pinch your thumb and index finger together to left-click. The pointer
-freezes as your fingers start to close, so the click lands where you were
-aiming, and unfreezes when you open your hand. Double-click, right-click
-and dragging aren't supported yet.
+| Gesture | Does |
+|---|---|
+| Tap: pinch thumb and index finger, then let go | Click (when you let go) |
+| Two quick taps | Double-click (three = triple-click) |
+| Pinch, move your hand up or down, let go | Scroll, like dragging the page |
+
+The pointer freezes as your fingers start to close, and stays frozen
+briefly after a tap, so clicks and double-clicks land where you were
+aiming. You can try the gestures safely on the practice screen, where
+nothing is actually clicked. If scrolling feels backwards, set
+`SCROLL_DIRECTION = -1` in `gestures.py`. Right-click and dragging aren't
+supported yet.
 
 ## Head fine-tuning
 
@@ -67,13 +75,14 @@ on head fine-tuning: "eyes jump, head fine-tunes".
 
 ## Status
 
-Work in progress, built in stages. Currently: all 5 stages built (gaze moves the pointer, pinch clicks), plus head fine-tuning.
+Work in progress, built in stages. Currently: all 5 stages built (gaze moves the pointer, pinch clicks), plus head fine-tuning, double-click and scrolling.
 
 ## Files
 
 - `glance.py`: the main program
 - `tracking.py`: webcam and MediaPipe face/hand detection
 - `pinch.py`: pinch detection
+- `gestures.py`: tap, double-tap and pinch-to-scroll
 - `gaze.py`: eye measurements and the gaze formula
 - `calibration.py`: calibration and accuracy-check screens
 - `smoothing.py`: steadies the gaze point

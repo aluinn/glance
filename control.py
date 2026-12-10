@@ -15,6 +15,7 @@ your Terminal app switched on under Accessibility AND Input Monitoring.
 import time
 
 import pyautogui
+import Quartz                # macOS's own event system (PyAutoGUI uses it too)
 from pynput import keyboard
 
 pyautogui.FAILSAFE = True   # corner failsafe ON (this is also the default)
@@ -104,7 +105,20 @@ class Pointer:
         pyautogui.moveTo(x, y)
         self.last = (x, y)
 
-    def click(self):
-        """Left-click wherever the pointer is right now. (Like moveTo, this
-        checks the corner failsafe first.)"""
-        pyautogui.click()
+    def click(self, count=1):
+        """Left-click wherever the pointer is right now. count=2 makes it the
+        second half of a double-click, 3 a triple-click.
+
+        On a Mac, a double-click isn't just two clicks: each click carries a
+        "click number" that apps read. PyAutoGUI doesn't set it, so we send
+        the click ourselves through macOS's event system."""
+        pyautogui.failSafeCheck()          # corner failsafe, as PyAutoGUI does
+        x, y = pyautogui.position()
+        for kind in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+            event = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), Quartz.kCGMouseButtonLeft)
+            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, count)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+
+    def scroll(self, lines):
+        """Scroll whatever is under the pointer. Positive = up."""
+        pyautogui.scroll(lines)            # also checks the corner failsafe

@@ -15,9 +15,12 @@ import cv2
 import numpy as np
 import pyautogui
 
+import Quartz
+
 import aim
 import calibration
 import control
+import gestures
 import glance
 import tracking
 from gaze import GazeModel, eye_features, head_position
@@ -29,12 +32,15 @@ SCREEN_W, SCREEN_H = 1512, 982
 
 # --- Fakes ----------------------------------------------------------------
 
-def fake_hand(ratio):
-    """A hand whose thumb-index gap is `ratio` times its palm size."""
-    points = [P(x=0, y=0, z=0) for _ in range(21)]
-    points[9] = P(x=0, y=0.1, z=0)
-    points[8] = P(x=ratio * 0.1, y=0, z=0)
-    return P(hand_landmarks=[], hand_world_landmarks=[points])
+def fake_hand(ratio, y=0.5):
+    """A hand whose thumb-index gap is `ratio` times its palm size, with its
+    fingertips at height `y` in the picture."""
+    world = [P(x=0, y=0, z=0) for _ in range(21)]
+    world[9] = P(x=0, y=0.1, z=0)
+    world[8] = P(x=ratio * 0.1, y=0, z=0)
+    image = [P(x=0.5, y=y) for _ in range(21)]
+    image[0] = P(x=0.5, y=y + 0.15)              # wrist below the fingertips
+    return P(hand_landmarks=[image], hand_world_landmarks=[world])
 
 
 NO_HAND = P(hand_landmarks=[], hand_world_landmarks=[])
@@ -66,12 +72,12 @@ class FakeMouse:
 
     def __init__(self):
         self.position = [700, 500]
-        self.moves, self.clicks = [], []
+        self.moves, self.clicks, self.scrolls = [], [], []
         self.patches = [
             mock.patch.object(pyautogui.platformModule, "_moveTo", self._move),
-            mock.patch.object(pyautogui.platformModule, "_click", lambda x, y, b: self.clicks.append((x, y))),
-            mock.patch.object(pyautogui.platformModule, "_multiClick",
-                              lambda x, y, b, n, i=0.0: self.clicks.append((x, y))),
+            mock.patch.object(pyautogui.platformModule, "_scroll",
+                              lambda n, x=None, y=None: self.scrolls.append(n)),
+            mock.patch.object(control.Quartz, "CGEventPost", self._post),
             mock.patch.object(pyautogui, "position", lambda *a: pyautogui.Point(*self.position)),
             mock.patch.object(pyautogui, "size", lambda: pyautogui.Size(SCREEN_W, SCREEN_H)),
         ]
@@ -79,6 +85,13 @@ class FakeMouse:
     def _move(self, x, y):
         self.position = [x, y]
         self.moves.append((x, y))
+
+    def _post(self, tap, event):
+        """Record mouse-up events as clicks: (x, y, click number)."""
+        if Quartz.CGEventGetType(event) == Quartz.kCGEventLeftMouseUp:
+            x, y = Quartz.CGEventGetLocation(event)
+            self.clicks.append((x, y, Quartz.CGEventGetIntegerValueField(
+                event, Quartz.kCGMouseEventClickState)))
 
     def __enter__(self):
         for p in self.patches:
@@ -131,6 +144,55 @@ class PinchTests(unittest.TestCase):
 
     def test_brief_hand_dropout_mid_pinch(self):
         self.assertEqual(self.count([0.8] * 3 + [0.1] * 4 + [None] * 3 + [0.1] * 4), 1)
+
+
+# --- Gestures: tap, double-tap, scroll ---------------------------------------
+
+class GestureTests(unittest.TestCase):
+    def run_frames(self, frames):
+        """frames: list of (ratio or None, hand height). Returns events with frame numbers."""
+        g, out = gestures.Gestures(), []
+        for i, (ratio, y) in enumerate(frames):
+            hand = NO_HAND if ratio is None else fake_hand(ratio, y)
+            out += [(i, e) for e in g.update(hand, i / 30, 640, 360)]
+        return out
+
+    def tap(self, y=0.5):
+        return [(0.1, y)] * 5 + [(0.8, y)] * 3
+
+    def test_tap_clicks_on_release(self):
+        events = self.run_frames([(0.8, 0.5)] * 3 + self.tap())
+        self.assertEqual([e for _, e in events], [("click", 1)])
+        self.assertGreaterEqual(events[0][0], 8)                 # after letting go
+
+    def test_double_and_triple_tap(self):
+        events = self.run_frames([(0.8, 0.5)] * 3 + self.tap() * 3)
+        self.assertEqual([e for _, e in events], [("click", 1), ("click", 2), ("click", 3)])
+
+    def test_slow_taps_are_single_clicks(self):
+        events = self.run_frames([(0.8, 0.5)] * 3 + self.tap() + [(0.8, 0.5)] * 30 + self.tap())
+        self.assertEqual([e for _, e in events], [("click", 1), ("click", 1)])
+
+    def test_pinch_and_move_scrolls_without_clicking(self):
+        # Pinch, then move the hand down by one palm-length (0.15 of the picture).
+        down = [(0.1, 0.5 + 0.15 * i / 20) for i in range(21)]
+        events = self.run_frames([(0.8, 0.5)] * 3 + [(0.1, 0.5)] * 3 + down + [(0.1, 0.65)] * 5 + [(0.8, 0.65)] * 3)
+        kinds = {e[0] for _, e in events}
+        self.assertEqual(kinds, {"scroll"})                      # no click on release
+        total = sum(e[1] for _, e in events)
+        self.assertGreater(total, 5)                             # hand down = positive
+        up = [(0.1, 0.5 - 0.15 * i / 20) for i in range(21)]
+        events = self.run_frames([(0.8, 0.5)] * 3 + [(0.1, 0.5)] * 3 + up + [(0.8, 0.35)] * 3)
+        self.assertLess(sum(e[1] for _, e in events if e[0] == "scroll"), -5)
+
+    def test_small_wobble_while_pinched_is_still_a_tap(self):
+        wobble = [(0.1, 0.5 + 0.01 * (i % 2)) for i in range(8)]
+        events = self.run_frames([(0.8, 0.5)] * 3 + wobble + [(0.8, 0.5)] * 3)
+        self.assertEqual([e for _, e in events], [("click", 1)])
+
+    def test_hand_leaving_mid_pinch_does_not_click(self):
+        events = self.run_frames([(0.8, 0.5)] * 3 + [(0.1, 0.5)] * 5 + [(None, 0)] * 15)
+        self.assertEqual(events, [])
 
 
 # --- Gaze -------------------------------------------------------------------
@@ -258,6 +320,21 @@ class SafetyTests(unittest.TestCase):
             pointer.move_to(99999, 99999)
         self.assertEqual(mouse.moves, [(1, 1), (SCREEN_W - 2, SCREEN_H - 2)])
 
+    def test_double_click_sets_mac_click_number(self):
+        with FakeMouse() as mouse:
+            mouse.position = [300, 200]
+            control.Pointer().click(1)
+            control.Pointer().click(2)
+        self.assertEqual(mouse.clicks, [(300, 200, 1), (300, 200, 2)])
+
+    def test_scroll_and_click_respect_failsafe(self):
+        with FakeMouse() as mouse:
+            mouse.position = [0, 0]
+            with self.assertRaises(pyautogui.FailSafeException):
+                control.Pointer().click()
+            with self.assertRaises(pyautogui.FailSafeException):
+                control.Pointer().scroll(3)
+
     def test_failsafe_stops_when_pointer_in_corner(self):
         with FakeMouse() as mouse:
             mouse.position = [0, 0]
@@ -268,7 +345,7 @@ class SafetyTests(unittest.TestCase):
 # --- Clicking (the control loop, scripted frame by frame) -------------------
 
 class ClickTests(unittest.TestCase):
-    def test_pinch_clicks_frozen_spot_with_guards(self):
+    def test_tap_clicks_frozen_spot_with_guards(self):
         frame = [0]
         gaze = {}
 
@@ -276,10 +353,10 @@ class ClickTests(unittest.TestCase):
             if i < 20:  return 0.3, 0.8      # look left, hand open
             if i < 23:  return 0.3 + 0.1 * (i - 19), 0.35   # fingers closing, gaze drifts
             if i < 40:  return 0.6, 0.1      # pinched
-            if i < 70:  return 0.6, 0.8      # open: pointer moves on
-            if i < 80:  return 0.6, 0.1      # pinch while "typing": ignored
+            if i < 70:  return 0.6, 0.8      # open: click on release, then pointer moves on
+            if i < 80:  return 0.6, 0.1      # tap while "typing": ignored
             if i < 90:  return 0.6, 0.8
-            if i < 100: return 0.6, 0.1      # pinch with control off: ignored
+            if i < 100: return 0.6, 0.1      # tap with control off: ignored
             return 0.6, 0.8
 
         keys = []
@@ -300,7 +377,7 @@ class ClickTests(unittest.TestCase):
             works, enabled, head_fine_tune = True, False, False
 
             def typed_recently(self, seconds):
-                return 70 <= frame[0] < 80
+                return 70 <= frame[0] < 88
 
         class Screen:
             width, height = SCREEN_W, SCREEN_H
@@ -323,8 +400,9 @@ class ClickTests(unittest.TestCase):
                 for p in patches:
                     p.stop()
         self.assertEqual(len(mouse.clicks), 1)                       # guards held
-        click_x = mouse.clicks[0][0] if mouse.clicks[0][0] is not None else mouse.position[0]
-        self.assertLess(abs(click_x - 0.3 * SCREEN_W), 30)           # the spot before closing
+        x, y, number = mouse.clicks[0]
+        self.assertLess(abs(x - 0.3 * SCREEN_W), 30)                 # the spot before closing
+        self.assertEqual(number, 1)
 
 
 # --- Whole program ----------------------------------------------------------

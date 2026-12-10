@@ -7,6 +7,8 @@ STAGE 3: 9-dot calibration, an accuracy check, and an on-screen gaze dot.
 STAGE 4: Smooth the jitter, then let your gaze move the real pointer.
 STAGE 5: Pinch to click. The pointer freezes as your fingers close, so the
          click lands where you were aiming.
+EXTRA:   Gestures like Vision Pro: tap = click (on release), two quick taps =
+         double-click, pinch and move your hand up/down = scroll.
 EXTRA:   Head fine-tuning. Once your eyes rest, the pointer locks; small
          head turns then nudge it precisely. Switched on automatically if
          the accuracy check says gaze alone is rough.
@@ -35,13 +37,14 @@ from calibration import (Quit, Screen, calibrate, check_keys, measure_accuracy,
 from aim import Aim
 from control import HEAD_HOTKEY_NAME, HOTKEY_NAME, OnOffSwitch, Pointer
 from gaze import eye_features, head_position
-from pinch import PINCH_END, PinchDetector
+from gestures import Gestures
+from pinch import PINCH_END
 from tracking import CYAN, GREEN, GREY, RED, WHITE, Tracker, annotated
 
 STATUS_WINDOW = "Glance status"
 STATUS_WIDTH = 360
 FREEZE_LIMIT = 0.6     # seconds fingers may hover half-closed before unfreezing
-TYPING_PAUSE = 1.0     # ignore pinches this many seconds after any keypress
+TYPING_PAUSE = 1.0     # ignore gestures this many seconds after any keypress
 ROUGH_ERROR = 60       # accuracy-check error (points) above which head
                        # fine-tuning switches on automatically
 
@@ -74,23 +77,34 @@ def wobble(points):
     return float(np.mean(np.linalg.norm(data - data.mean(axis=0), axis=1)))
 
 
+GESTURE_NAMES = {1: "CLICK", 2: "DOUBLE-CLICK", 3: "TRIPLE-CLICK"}
+
+
 def practice(screen, tracker, model, aim, switch):
     """Full-screen practice: grey dot = raw guess, cyan dot = where the
     pointer would go (a ring round it means it's locked for head
     fine-tuning). Returns "control" (Space) or "recalibrate" (C)."""
     aim.reset()
+    gestures = Gestures()
+    last_gesture, gesture_until = "", 0.0
     raw_recent, smooth_recent = deque(maxlen=30), deque(maxlen=30)
     while True:
         snap = tracker.read()
         if snap is None:
             continue
+        now = time.monotonic()
+        # Try the gestures here safely: nothing is clicked or scrolled.
+        height, width = snap.frame.shape[:2]
+        for kind, amount in gestures.update(snap.hand_result, now, width, height):
+            last_gesture = GESTURE_NAMES[amount] if kind == "click" else f"SCROLL {amount:+d}"
+            gesture_until = now + 0.8
         img = screen.blank()
         guess, head = read_face(snap, model)
         if guess is None:
             write(img, "I can't see your eyes", screen.height // 2, 1.0, RED)
         else:
             raw = screen.to_pixels(guess)
-            aimed = aim.update(raw, head, time.monotonic(), switch.head_fine_tune)
+            aimed = aim.update(raw, head, now, switch.head_fine_tune)
             raw_recent.append(raw)
             smooth_recent.append(aimed)
             centre = (int(aimed[0]), int(aimed[1]))
@@ -107,6 +121,10 @@ def practice(screen, tracker, model, aim, switch):
                        "then turn or nod your head slightly to nudge.", 125, 0.65, CYAN)
         write(img, f"{head_status(aim, switch)}   (H or {HEAD_HOTKEY_NAME} switches head fine-tuning)",
               160, 0.65, GREY)
+        write(img, "Try gestures (nothing is clicked here): tap = click, two quick taps = double-click, "
+                   "pinch + move hand up/down = scroll", screen.height - 120, 0.6, GREY)
+        if now < gesture_until:
+            write(img, last_gesture, screen.height - 160, 1.0, CYAN)
         if switch.works:
             write(img, f"SPACE: control the real pointer   C: recalibrate   Q/Esc: quit",
                   screen.height - 40, 0.8, GREEN)
@@ -128,10 +146,10 @@ def control(screen, tracker, model, aim, switch):
     """Move the real pointer with your gaze. A small status window shows the
     camera. Returns "recalibrate" when you press C in that window."""
     pointer = Pointer()
-    pinch = PinchDetector()
-    clicks = 0
+    gestures = Gestures()
+    pinch = gestures.pinch
     closing_since = None       # when your fingers started closing
-    flash_until = 0.0          # show "CLICK" in the status window until then
+    flash, flash_until = "", 0.0   # what to show in the status window, and until when
     aim.reset()
     switch.enabled = True
     print(f"Gaze control ON. Press {HOTKEY_NAME} in any app to turn it off/on.")
@@ -145,7 +163,8 @@ def control(screen, tracker, model, aim, switch):
             if snap is None:
                 continue
             now = time.monotonic()
-            pinch_started = pinch.update(snap.hand_result)
+            height, width = snap.frame.shape[:2]
+            events = gestures.update(snap.hand_result, now, width, height)
 
             # Freeze the pointer as soon as your fingers start closing (the
             # pinch ratio drops below PINCH_END), and keep it frozen for the
@@ -155,19 +174,23 @@ def control(screen, tracker, model, aim, switch):
                 closing_since = closing_since or now
             else:
                 closing_since = None
-            frozen = pinch.pinching or (closing_since is not None
-                                        and now - closing_since < FREEZE_LIMIT)
+            # Also stay frozen just after a tap, so a second tap (double-click)
+            # lands in exactly the same place.
+            frozen = (pinch.pinching or gestures.tap_pending(now)
+                      or (closing_since is not None and now - closing_since < FREEZE_LIMIT))
 
-            if pinch_started:
+            for kind, amount in events:
                 if not switch.enabled:
-                    print("pinch ignored: control is off")
+                    print(f"{kind} ignored: control is off")
                 elif switch.typed_recently(TYPING_PAUSE):
-                    print("pinch ignored: you were typing")
+                    print(f"{kind} ignored: you were typing")
+                elif kind == "click":
+                    pointer.click(amount)      # clicks where the pointer is frozen
+                    flash, flash_until = GESTURE_NAMES[amount], now + 0.5
+                    print(GESTURE_NAMES[amount].lower())
                 else:
-                    pointer.click()            # clicks where the pointer is frozen
-                    clicks += 1
-                    flash_until = now + 0.4
-                    print("click", clicks)
+                    pointer.scroll(amount)
+                    flash, flash_until = "SCROLL", now + 0.3
 
             guess, head = read_face(snap, model)
             if guess is not None:
@@ -186,9 +209,9 @@ def control(screen, tracker, model, aim, switch):
             cv2.putText(banner, "CONTROL ON" if on else "CONTROL OFF", (10, 28),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREEN if on else RED, 2)
             if now < flash_until:
-                cv2.putText(banner, "CLICK", (230, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, CYAN, 2)
+                cv2.putText(banner, flash, (200, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, CYAN, 2)
             elif on and frozen:
-                cv2.putText(banner, "frozen", (230, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, GREY, 2)
+                cv2.putText(banner, "frozen", (200, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55, GREY, 2)
             cv2.putText(banner, head_status(aim, switch), (10, 55),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, CYAN if aim.locked and switch.head_fine_tune else GREY, 1)
             cv2.putText(banner, f"{HOTKEY_NAME}: on/off  ...+H: head  C: recal  Q: quit",
