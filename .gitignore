@@ -1,0 +1,15 @@
+# Virtual environment (rebuilt with pip, never committed)
+.venv/
+
+# MediaPipe model files (downloaded, large)
+models/
+*.task
+
+# Calibration data (personal to you and your setup)
+calibration*.json
+*.calibration
+
+# Python and macOS clutter
+__pycache__/
+*.pyc
+.DS_Store
