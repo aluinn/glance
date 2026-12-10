@@ -32,9 +32,10 @@ to let your gaze move the real pointer.
 ## Permissions (macOS)
 
 - **Camera**: asked on first run. Click Allow for Terminal.
-- **Accessibility**: needed for the off-switch hotkey and to move the
-  pointer. System Settings > Privacy & Security > Accessibility > switch on
-  your Terminal app, then quit and reopen Terminal.
+- **Accessibility** and **Input Monitoring**: needed for the off-switch
+  hotkey and to move the pointer. In System Settings > Privacy & Security,
+  switch on your Terminal app under both, then quit Terminal (Cmd+Q) and
+  reopen it.
 
 ## Safety
 

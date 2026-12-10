@@ -8,8 +8,8 @@ Two safety nets:
 2. PyAutoGUI's corner failsafe stays on: shove the pointer (with your
    trackpad or mouse) into any corner of the screen and Glance stops.
 
-Both need macOS permission: System Settings > Privacy & Security >
-Accessibility, with your Terminal app switched on.
+Both need macOS permission: System Settings > Privacy & Security, with
+your Terminal app switched on under Accessibility AND Input Monitoring.
 """
 
 import time

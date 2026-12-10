@@ -219,9 +219,9 @@ def main():
     if not switch.works:
         print(f"\nWARNING: macOS isn't letting Glance see the keyboard, so the {HOTKEY_NAME}\n"
               "off-switch can't work. For safety, Glance won't move the real pointer.\n"
-              "Fix: System Settings > Privacy & Security > Accessibility > switch on\n"
-              "your Terminal app. Then quit Terminal completely (Cmd+Q), reopen it,\n"
-              "and run Glance again.\n")
+              "Fix: System Settings > Privacy & Security. Switch on your Terminal app\n"
+              "under BOTH 'Accessibility' and 'Input Monitoring'. Then quit Terminal\n"
+              "completely (Cmd+Q), reopen it, and run Glance again.\n")
     screen = Screen()
     print(f"Glance stage 5 running. Screen is {screen.width} x {screen.height} points.")
     try:
